@@ -1,0 +1,86 @@
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+  auto_cancel:
+    on_job_failure: none
+    on_new_commit: interruptible
+
+stages:
+  - preflight
+  - build
+  - test
+  - test-valgrind
+
+default:
+  timeout: 15m
+
+ClangFormat:
+  stage: preflight
+  image: ghcr.io/cpp-kt/ubuntu:clang-21
+  script:
+    - ci-extra/check-clang-format.sh
+
+Check line breaks:
+  stage: preflight
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache bash dos2unix git
+  script:
+    - ci-extra/check-line-breaks.sh
+
+.build_matrix:
+  parallel:
+    matrix:
+      - COMPILER: &compilers
+          - gcc-15
+          - clang-21
+        BUILD_TYPE:
+          - Debug
+          - Release
+          - RelWithDebInfo
+          - Sanitized
+          - SanitizedDebug
+
+.compilers_matrix:
+  parallel:
+    matrix:
+      - COMPILER: *compilers
+
+Build:
+  stage: build
+  image: 'ghcr.io/cpp-kt/ubuntu:${COMPILER}'
+  extends: .build_matrix
+  script:
+    ci-extra/build.sh "Default-${BUILD_TYPE}"
+  artifacts:
+    paths:
+      - 'build/Default-${BUILD_TYPE}/tests'
+    expire_in: 2 hours
+
+Test:
+  stage: test
+  image: 'ghcr.io/cpp-kt/ubuntu:${COMPILER}'
+  extends: .build_matrix
+  needs:
+    - job: Build
+      parallel:
+        matrix:
+          - COMPILER: ['$[[ matrix.COMPILER ]]']
+            BUILD_TYPE: ['$[[ matrix.BUILD_TYPE ]]']
+  script:
+    - ci-extra/test.sh "Default-${BUILD_TYPE}"
+
+Test with Valgrind:
+  stage: test-valgrind
+  image: 'ghcr.io/cpp-kt/ubuntu:${COMPILER}'
+  extends: .compilers_matrix
+  needs:
+    - job: Build
+      parallel: &valgrind-needs-parallel
+        matrix:
+          - COMPILER: ['$[[ matrix.COMPILER ]]']
+            BUILD_TYPE: ['RelWithDebInfo']
+    - job: Test
+      parallel: *valgrind-needs-parallel
+  script:
+    - ci-extra/test-valgrind.sh 'Default-RelWithDebInfo'
